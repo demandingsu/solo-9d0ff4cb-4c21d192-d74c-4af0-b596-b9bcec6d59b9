@@ -9,7 +9,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py layout.py ./
+COPY app.py layout.py term_replace.py seed_demo.py ./
 COPY templates ./templates
 
 RUN mkdir -p /data && chown -R 1001:1001 /app /data
@@ -17,4 +17,6 @@ RUN mkdir -p /data && chown -R 1001:1001 /app /data
 USER 1001:1001
 
 EXPOSE 8000
-CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "2", "app:app"]
+# Seed the built-in demo handout on first boot (idempotent: an existing
+# handout with sentences is left untouched), then serve with gunicorn.
+CMD ["sh", "-c", "python seed_demo.py && exec gunicorn --bind 0.0.0.0:8000 --workers 2 app:app"]

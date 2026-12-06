@@ -33,6 +33,7 @@ from flask import (
 )
 
 import layout as layout_engine
+import term_replace
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS document (
@@ -82,6 +83,8 @@ def create_app(config=None):
     )
     if config:
         app.config.update(config)
+
+    app.jinja_env.filters["term_highlight"] = term_replace.highlight_term
 
     os.makedirs(os.path.dirname(os.path.abspath(app.config["DATABASE"])), exist_ok=True)
 
@@ -197,7 +200,7 @@ def _breaks_as_dicts(breaks):
     return [{"id": b["id"], "k": b["k"], "t": b["t"]} for b in breaks]
 
 
-def _render_state(db, document_id, message=None, error=None, status=200):
+def _render_state(db, document_id, message=None, error=None, status=200, **extra):
     doc, sources, targets, pairs, breaks = _load_handout(db, document_id)
     edges = _edge_list(sources, targets, pairs)
     break_dicts = _breaks_as_dicts(breaks)
@@ -289,7 +292,50 @@ def _render_state(db, document_id, message=None, error=None, status=200):
         error=error,
         n_sources=len(sources),
         n_targets=len(targets),
+        **extra,
     ), status
+
+
+def _replace_parts(db, document_id):
+    """Load the plain-data views used by the term-replacement workflow."""
+    sources = [
+        dict(row)
+        for row in db.execute(
+            "SELECT id, document_id, position, text FROM source_sentence "
+            "WHERE document_id = ? ORDER BY position, id",
+            (document_id,),
+        ).fetchall()
+    ]
+    targets = [
+        dict(row)
+        for row in db.execute(
+            "SELECT id, document_id, position, text FROM target_sentence "
+            "WHERE document_id = ? ORDER BY position, id",
+            (document_id,),
+        ).fetchall()
+    ]
+    pair_rows = db.execute(
+        """SELECT p.source_id AS source_id, p.target_id AS target_id
+           FROM pair p
+           JOIN source_sentence s ON s.id = p.source_id
+           JOIN target_sentence t ON t.id = p.target_id
+           WHERE s.document_id = ? AND t.document_id = ?""",
+        (document_id, document_id),
+    ).fetchall()
+    edges = [(row["source_id"], row["target_id"]) for row in pair_rows]
+    pairs_by_target = {}
+    for source_id, target_id in edges:
+        pairs_by_target.setdefault(target_id, []).append(source_id)
+    return sources, targets, edges, pairs_by_target
+
+
+def _replace_form_state(raw_old, raw_new, checked_ids):
+    """Value retention for the preview query form after a re-render."""
+    return {
+        "old_word": (raw_old or "").strip(),
+        "new_word": (raw_new or "").strip(),
+        "checked_ids": list(checked_ids),
+    }
 
 
 # --------------------------------------------------------------------------
@@ -580,6 +626,274 @@ def register_routes(app, get_db):
                         "break": page["break"],
                     }
                     for page in result["pages"]
+                ],
+            }
+        )
+
+
+    # ------------------------------------------------------------------
+    # sentence-scoped term replacement: preview -> choose -> batch save
+    # ------------------------------------------------------------------
+
+    def _preview_plan(db, document_id, old_raw, new_raw, checked_values):
+        old_word, new_word = term_replace.normalize_words(old_raw, new_raw)
+        checked_ids = term_replace.parse_checkbox_ids(checked_values)
+        sources, targets, edges, _ = _replace_parts(db, document_id)
+        return term_replace.plan_replacement(
+            checked_source_ids=checked_ids,
+            sources=sources,
+            targets=targets,
+            pair_edges=edges,
+            old_word=old_word,
+            new_word=new_word,
+        )
+
+    @app.route("/doc/<int:document_id>/replace/preview", methods=["POST"])
+    def replace_preview(document_id):
+        db = get_db()
+        _require_document(db, document_id)
+        raw_old = request.form.get("old_word", "")
+        raw_new = request.form.get("new_word", "")
+        try:
+            plan = _preview_plan(
+                db,
+                document_id,
+                raw_old,
+                raw_new,
+                request.form.getlist("source_ids"),
+            )
+        except term_replace.ReplacePlanError as exc:
+            checked = []
+            for raw in request.form.getlist("source_ids"):
+                try:
+                    checked.append(int(str(raw).strip()))
+                except ValueError:
+                    continue
+            return _render_state(
+                db,
+                document_id,
+                error=str(exc),
+                status=400,
+                replace_form=_replace_form_state(raw_old, raw_new, checked),
+                replace_preview=None,
+                replace_review=None,
+            )
+        return _render_state(
+            db,
+            document_id,
+            replace_form=_replace_form_state(
+                plan["old_word"], plan["new_word"], plan["checked_source_ids"]
+            ),
+            replace_preview=plan,
+            replace_review=None,
+        )
+
+    def _load_save_snapshot(db, document_id, form):
+        """Parse the save form's chosen ids and per-candidate snapshots."""
+        raw_old = form.get("old_word", "")
+        raw_new = form.get("new_word", "")
+        old_word, new_word = term_replace.normalize_words(raw_old, raw_new)
+        checked_ids = term_replace.parse_id_list(
+            form.get("checked_source_ids", ""), field="本次勾选原文"
+        )
+        selected_ids = term_replace.parse_checkbox_ids(form.getlist("target_ids"))
+        if not selected_ids:
+            raise term_replace.ReplacePlanError(
+                "请至少勾选一条要保存的译句；若预览中没有可保存的译句，请调整条件后重新预览。"
+            )
+        snapshots = {}
+        for target_id in selected_ids:
+            base_text = form.get(f"snap_{target_id}_base")
+            preview_text = form.get(f"snap_{target_id}_preview")
+            if base_text is None or preview_text is None:
+                raise term_replace.ReplacePlanError(
+                    "预览快照已失效（缺少该译句的预览文字），请重新生成预览后再保存。"
+                )
+            snapshots[target_id] = {
+                "base_text": base_text,
+                "preview_text": preview_text,
+                "pair_ids": term_replace.parse_id_list(
+                    form.get(f"snap_{target_id}_pairs", ""), field="预览对照"
+                ),
+            }
+        return old_word, new_word, checked_ids, selected_ids, snapshots
+
+    def _apply_batch(db, document_id, updates, snapshots, old_word):
+        """Write the verified texts atomically; only target text is touched."""
+        replacements = 0
+        try:
+            for target_id, new_text in updates:
+                replacements += snapshots[target_id]["base_text"].count(old_word)
+                db.execute(
+                    "UPDATE target_sentence SET text = ? "
+                    "WHERE id = ? AND document_id = ?",
+                    (new_text, target_id, document_id),
+                )
+            db.commit()
+        except sqlite3.Error as exc:  # pragma: no cover - defensive
+            db.rollback()
+            raise term_replace.ReplacePlanError(f"数据库写入失败，整批已回滚：{exc}") from exc
+        return replacements
+
+    @app.route("/doc/<int:document_id>/replace/save", methods=["POST"])
+    def replace_save(document_id):
+        db = get_db()
+        _require_document(db, document_id)
+        raw_old = request.form.get("old_word", "")
+        raw_new = request.form.get("new_word", "")
+        try:
+            old_word, new_word, checked_ids, selected_ids, snapshots = (
+                _load_save_snapshot(db, document_id, request.form)
+            )
+            sources, targets, _edges, pairs_by_target = _replace_parts(
+                db, document_id
+            )
+            updates, problems, review_items = term_replace.evaluate_save(
+                selected_target_ids=selected_ids,
+                snapshots=snapshots,
+                checked_source_ids=checked_ids,
+                sources_by_id={s["id"]: s for s in sources},
+                targets_by_id={t["id"]: t for t in targets},
+                pairs_by_target=pairs_by_target,
+                old_word=old_word,
+                new_word=new_word,
+            )
+        except term_replace.ReplacePlanError as exc:
+            try:
+                checked = term_replace.parse_id_list(
+                    request.form.get("checked_source_ids", "")
+                )
+            except term_replace.ReplacePlanError:
+                checked = []
+            return _render_state(
+                db,
+                document_id,
+                error=str(exc),
+                status=400,
+                replace_form=_replace_form_state(raw_old, raw_new, checked),
+                replace_preview=None,
+                replace_review=None,
+            )
+
+        if problems:
+            marked = "、".join(f"译文 #{item['target_id']}" for item in problems)
+            error = (
+                f"整批保存已退回：{len(problems)} 条选中的译句与预览对不上（{marked}），"
+                "已在下方标出需要重看的译句；本批没有写入任何改动，"
+                "请按最新讲义重新生成预览。"
+            )
+            review = {
+                "old_word": old_word,
+                "new_word": new_word,
+                "checked_ids": checked_ids,
+                "items": review_items,
+                "problems": problems,
+            }
+            return _render_state(
+                db,
+                document_id,
+                error=error,
+                status=400,
+                replace_form=_replace_form_state(old_word, new_word, checked_ids),
+                replace_preview=None,
+                replace_review=review,
+            )
+
+        try:
+            replacements = _apply_batch(
+                db, document_id, updates, snapshots, old_word
+            )
+        except term_replace.ReplacePlanError as exc:
+            return _fail(db, document_id, str(exc))
+        message = (
+            f"已保存 {len(updates)} 条译句的换词结果：「{old_word}」→「{new_word}」"
+            f"，共字面替换 {replacements} 处。句序、直接对照关系与分页点均保持不变。"
+        )
+        return redirect(
+            url_for("handout", document_id=document_id, message=message)
+            + "#replace-panel"
+        )
+
+    @app.route("/doc/<int:document_id>/replace/preview.json", methods=["POST"])
+    def replace_preview_json(document_id):
+        db = get_db()
+        _require_document(db, document_id)
+        payload = request.get_json(silent=True) or {}
+        try:
+            plan = _preview_plan(
+                db,
+                document_id,
+                payload.get("old_word"),
+                payload.get("new_word"),
+                payload.get("source_ids") or [],
+            )
+        except term_replace.ReplacePlanError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(plan)
+
+    @app.route("/doc/<int:document_id>/replace/save.json", methods=["POST"])
+    def replace_save_json(document_id):
+        db = get_db()
+        _require_document(db, document_id)
+        payload = request.get_json(silent=True) or {}
+        try:
+            old_word, new_word = term_replace.normalize_words(
+                payload.get("old_word"), payload.get("new_word")
+            )
+            checked_ids = term_replace.parse_id_list(
+                payload.get("checked_source_ids", []), field="本次勾选原文"
+            )
+            selections = payload.get("selections")
+            if not isinstance(selections, list) or not selections:
+                raise term_replace.ReplacePlanError("selections 必须是非空列表。")
+            selected_ids: list[int] = []
+            snapshots: dict[int, dict] = {}
+            for sel in selections:
+                if not isinstance(sel, dict) or "target_id" not in sel:
+                    raise term_replace.ReplacePlanError("每条 selection 必须包含 target_id。")
+                target_id = int(sel["target_id"])
+                selected_ids.append(target_id)
+                snapshots[target_id] = {
+                    "base_text": sel.get("base_text", "") or "",
+                    "preview_text": sel.get("preview_text", "") or "",
+                    "pair_ids": term_replace.parse_id_list(
+                        sel.get("pair_ids", []), field="预览对照"
+                    ),
+                }
+            sources, targets, _edges, pairs_by_target = _replace_parts(
+                db, document_id
+            )
+            updates, problems, review_items = term_replace.evaluate_save(
+                selected_target_ids=selected_ids,
+                snapshots=snapshots,
+                checked_source_ids=checked_ids,
+                sources_by_id={s["id"]: s for s in sources},
+                targets_by_id={t["id"]: t for t in targets},
+                pairs_by_target=pairs_by_target,
+                old_word=old_word,
+                new_word=new_word,
+            )
+            if problems:
+                return jsonify(
+                    {
+                        "error": "batch_verification_failed",
+                        "message": "部分选中译句与预览不一致，整批未保存。",
+                        "problems": problems,
+                    }
+                ), 400
+            replacements = _apply_batch(
+                db, document_id, updates, snapshots, old_word
+            )
+        except (term_replace.ReplacePlanError, TypeError, ValueError, KeyError) as exc:
+            return jsonify({"error": f"请求无效：{exc}"}), 400
+        return jsonify(
+            {
+                "ok": True,
+                "count": len(updates),
+                "replacements": replacements,
+                "updated": [
+                    {"target_id": target_id, "text": new_text}
+                    for target_id, new_text in updates
                 ],
             }
         )

@@ -42,12 +42,52 @@
   select { padding:5px; border:1px solid #c2c8d1; border-radius:5px; max-width:100%; }
   details.help { margin-top:18px; font-size:13px; color:#596171; background:#fff; border:1px solid var(--border); border-radius:8px; padding: 12px 16px; }
   .stat { font-size:13px; color:#59616f; margin-left:8px; }
+  a.nav-link { color:#cfe0f5; text-decoration:none; font-size:13px; border:1px solid rgba(255,255,255,.45); border-radius:5px; padding:3px 10px; margin-left:10px; }
+  a.nav-link:hover { background:rgba(255,255,255,.14); }
+  .replace-panel { margin-top:22px; }
+  .replace-words { display:flex; flex-wrap:wrap; gap:12px; align-items:flex-end; margin:12px 0; }
+  .replace-words label { font-size:13px; color:#3a4250; display:flex; flex-direction:column; gap:4px; }
+  .replace-words input[type=text] { min-width:200px; }
+  .replace-words button { height:36px; }
+  fieldset.source-checks { border:1px solid var(--border); border-radius:6px; padding:10px 12px 12px; margin:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(340px, 1fr)); gap:4px 14px; max-height:340px; overflow:auto; }
+  fieldset.source-checks legend { font-size:13px; color:#596171; padding:0 6px; }
+  label.source-check { display:flex; gap:8px; align-items:baseline; font-size:13px; padding:5px 6px; border-radius:5px; cursor:pointer; }
+  label.source-check:hover { background:#f2f6fb; }
+  label.source-check input[type=checkbox] { margin:3px 0 0; width:auto; flex:none; }
+  .source-check .num { color:#1f3a5f; font-weight:600; white-space:nowrap; }
+  .source-check .txt { flex:1; }
+  .source-check .pair-hint { color:#8a919b; font-size:12px; white-space:nowrap; }
+  .pv-result { margin-top:16px; border-top:1px dashed #dfe3e8; padding-top:14px; }
+  .pv-result h3 { font-size:15px; color:#1f3a5f; margin:0 0 6px; }
+  .pv-summary { font-size:13px; color:#596171; margin:0 0 10px; line-height:1.8; }
+  .select-all-row { font-size:12px; color:#6b7380; display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; }
+  .select-all-row button { background:#fff; color:#2a5d8f; border:1px solid #2a5d8f; padding:3px 10px; font-size:12px; }
+  .pv-item { border:1px solid var(--border); border-radius:8px; padding:12px 14px; margin:10px 0; background:#fbfcfe; }
+  .pv-item.blocked { background:#faf6ef; border-color:#e3c9a3; }
+  .pv-item.stale { background:#fdecec; border-color:#e5a3a3; }
+  .pv-head { display:flex; align-items:center; gap:10px; font-size:13px; margin-bottom:6px; flex-wrap:wrap; }
+  .pv-head .tname { font-weight:600; color:#1f3a5f; }
+  .pv-head label { display:flex; gap:8px; align-items:center; cursor:pointer; }
+  .pv-head input[type=checkbox] { width:auto; }
+  .badge-lock { font-size:12px; color:#8a5a17; background:#fdf3e3; border:1px solid #ecd2a6; border-radius:10px; padding:1px 9px; }
+  .badge-stale { font-size:12px; color:#912121; background:#fbe0e0; border:1px solid #e5a3a3; border-radius:10px; padding:1px 9px; font-weight:600; }
+  .pv-text { font-size:14px; line-height:1.8; margin:4px 0; word-break:break-word; }
+  .pv-text .pv-arrow { color:#2a5d8f; font-weight:700; padding:0 4px; }
+  mark.term-hit { background:#ffe58a; padding:0 2px; border-radius:2px; color:inherit; }
+  .pv-text.preview mark.term-hit { background:#bfe0ff; }
+  .pv-meta { font-size:12px; color:#6b7380; margin-top:6px; line-height:1.7; }
+  .blocked-note { margin-top:8px; font-size:13px; color:#7a4f12; background:#fdf3e3; border:1px solid #ecd2a6; border-radius:5px; padding:7px 10px; line-height:1.7; }
+  .stale-note { margin-top:8px; font-size:13px; color:#912121; background:#fdecec; border:1px solid #e5a3a3; border-radius:5px; padding:7px 10px; line-height:1.7; font-weight:600; }
+  .pv-actions { display:flex; gap:12px; align-items:center; margin-top:12px; flex-wrap:wrap; }
+  .pv-actions button { font-size:14px; padding:8px 20px; }
+  .review-hint { font-size:13px; color:#596171; margin-top:8px; }
 </style>
 </head>
 <body>
 <header>
   <h1>{{ doc["title"] }} <span class="stat">共 {{ row_count }} 行 · 原文 {{ n_sources }} 句 · 译文 {{ n_targets }} 句</span></h1>
   <p>左栏原文、右栏译文；同一对照关系上的句子必在同一行。每句只出现一次，各自保持原序，每行只取连续句。</p>
+  <p style="margin-top:10px"><a class="nav-link" href="#replace-panel">→ 按句勾选，更换译词</a></p>
 </header>
 <main>
   {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
@@ -84,6 +124,141 @@
       {% endif %}
     {% endfor %}
   </div>
+
+  <section class="card replace-panel" id="replace-panel">
+    <h2>按句更换译词 <span class="stat">勾选这次要改译法的原文句，填旧词、新词，预览后再挑选译句保存</span></h2>
+    <form method="post" action="{{ url_for('replace_preview', document_id=doc['id']) }}">
+      <div class="replace-words">
+        <label>旧词（译文里现在的译法）
+          <input type="text" name="old_word" value="{{ replace_form.old_word if replace_form else '' }}" placeholder="例如：道路" required>
+        </label>
+        <label>新词（这次要改用的译法）
+          <input type="text" name="new_word" value="{{ replace_form.new_word if replace_form else '' }}" placeholder="例如：道" required>
+        </label>
+        <button type="submit">生成替换预览</button>
+      </div>
+      <fieldset class="source-checks">
+        <legend>勾选本次要改译法的原文句（可多选；同一条译句即使对照多句勾选原文也只预览一次）</legend>
+        {% for s in sources %}
+        <label class="source-check">
+          <input type="checkbox" name="source_ids" value="{{ s.id }}"
+            {% if replace_form and s.id in replace_form.checked_ids %}checked{% endif %}>
+          <span class="num">原文第 {{ s.position }} 句</span>
+          <span class="txt">{{ s.text }}</span>
+          <span class="pair-hint">
+            对照译文{% for ti in pair_map.get(s.position - 1, []) %}第 {{ ti + 1 }} 句{% if not loop.last %}、{% endif %}{% endfor %}
+            {% if not pair_map.get(s.position - 1) %}（暂无对照）{% endif %}
+          </span>
+        </label>
+        {% else %}
+        <p class="muted">讲义还没有原文句子，请先在下方“逐句录入”。</p>
+        {% endfor %}
+      </fieldset>
+    </form>
+
+    {% if replace_preview %}
+    <div class="pv-result" id="replace-preview">
+      <h3>替换预览：「{{ replace_preview.old_word }}」按字面全部替换为「{{ replace_preview.new_word }}」</h3>
+      <p class="pv-summary">
+        本次勾选原文 {{ replace_preview.checked_source_ids|length }} 句；
+        找到直接对照勾选原文且含旧词的译句
+        <strong>{{ replace_preview.candidate_count }}</strong> 条（每句只列一次），
+        其中 <strong>{{ replace_preview.selectable_count }}</strong> 条可勾选保存、
+        <strong>{{ replace_preview.blocked_count }}</strong> 条因还对照未勾选原文而不可勾选；
+        预览共替换 {{ replace_preview.total_occurrences }} 处。
+      </p>
+      <form method="post" action="{{ url_for('replace_save', document_id=doc['id']) }}">
+        <input type="hidden" name="old_word" value="{{ replace_preview.old_word }}">
+        <input type="hidden" name="new_word" value="{{ replace_preview.new_word }}">
+        <input type="hidden" name="checked_source_ids" value="{{ replace_preview.checked_source_ids|join(',') }}">
+        {% if replace_preview.selectable_count %}
+        <div class="select-all-row">
+          <button type="button" data-toggle-all="1">全选可保存译句</button>
+          <button type="button" data-toggle-none="1">全部取消勾选</button>
+          <span>勾选要保存的译句；默认全部勾选，可逐条取消。</span>
+        </div>
+        {% endif %}
+        {% for c in replace_preview.candidates %}
+        <div class="pv-item {{ 'blocked' if not c.selectable }}" id="pv-target-{{ c.target_id }}">
+          <div class="pv-head">
+            {% if c.selectable %}
+            <label>
+              <input type="checkbox" name="target_ids" value="{{ c.target_id }}" class="pv-target-check" checked>
+              <span class="tname">译文第 {{ c.target_position }} 句</span>
+            </label>
+            {% else %}
+            <span class="tname">译文第 {{ c.target_position }} 句</span>
+            <span class="badge-lock">不可勾选</span>
+            {% endif %}
+            <span class="muted">含旧词 {{ c.occurrences }} 处 · 直接对照原文 {{ c.paired_source_ids|length }} 句</span>
+          </div>
+          <div class="pv-text">现译文：{{ c.current_text | term_highlight(replace_preview.old_word) }}</div>
+          <div class="pv-text preview">预览结果：<span class="pv-arrow">→</span>{{ c.preview_text | term_highlight(replace_preview.new_word) }}</div>
+          <div class="pv-meta">
+            直接对照的原文：
+            {% for s in c.paired_sources %}第 {{ s.position }} 句「{{ s.text }}」{% if not loop.last %}；{% endif %}
+            {% endfor %}
+          </div>
+          {% if not c.selectable %}
+          <div class="blocked-note">
+            这条译句还同时对照本次<strong>未勾选</strong>的原文：
+            {% for s in c.unchecked_sources %}第 {{ s.position }} 句「{{ s.text }}」{% if not loop.last %}、{% endif %}{% endfor %}。
+            直接修改这条译句会连带改变这些未勾选原文的译文，所以本句不可勾选；
+            如确实要改，请回到上方把这些原文一并勾选，再重新生成预览。
+          </div>
+          {% endif %}
+          {% if c.selectable %}
+          <input type="hidden" name="snap_{{ c.target_id }}_base" value="{{ c.current_text }}">
+          <input type="hidden" name="snap_{{ c.target_id }}_preview" value="{{ c.preview_text }}">
+          <input type="hidden" name="snap_{{ c.target_id }}_pairs" value="{{ c.paired_source_ids|join(',') }}">
+          {% endif %}
+        </div>
+        {% else %}
+        <p class="muted">没有找到同时满足“直接对照本次勾选原文”且“含旧词”的译句。可调整勾选的原文或旧词后重新预览。</p>
+        {% endfor %}
+        {% if replace_preview.selectable_count %}
+        <div class="pv-actions">
+          <button type="submit">保存勾选的译句（{{ replace_preview.selectable_count }} 条候选）</button>
+          <span class="muted">保存时只复核这批译句的当前文字与各自直接对照；任一条被删或与预览对不上，整批退回并标出需重看的句子。换词只改译句文字，句序、对照和分页不变。</span>
+        </div>
+        {% endif %}
+      </form>
+    </div>
+    {% endif %}
+
+    {% if replace_review %}
+    <div class="pv-result" id="replace-review">
+      <h3>保存退回：以下译句需要重看（整批未写入）</h3>
+      {% for item in replace_review['problems'] %}
+      <div class="pv-item stale" id="review-target-{{ item['target_id'] }}">
+        <div class="pv-head">
+          <span class="tname">
+            译文{% if item['target_position'] %}第 {{ item['target_position'] }} 句{% else %}编号 {{ item['target_id'] }}（句子已删除）{% endif %}
+          </span>
+          <span class="badge-stale">需重看</span>
+        </div>
+        <div class="stale-note">{{ item['problem_label'] }}</div>
+        {% if item['base_text'] is not none %}
+        <div class="pv-text">预览时文字：{{ item['base_text'] | term_highlight(replace_review['old_word']) }}</div>
+        {% endif %}
+        {% if item['preview_text'] is not none %}
+        <div class="pv-text preview">预览结果：<span class="pv-arrow">→</span>{{ item['preview_text'] | term_highlight(replace_review['new_word']) }}</div>
+        {% endif %}
+        {% if item['current_text'] is not none %}
+        <div class="pv-text">当前文字：{{ item['current_text'] | term_highlight(replace_review['old_word']) }}</div>
+        {% endif %}
+        <div class="pv-meta">
+          预览时直接对照：
+          {% for s in item['snapshot_sources'] %}第 {{ s['position'] }} 句「{{ s['text'] }}」{% if not loop.last %}；{% endif %}{% else %}（无）{% endfor %}<br>
+          当前直接对照：
+          {% for s in item['current_sources'] %}第 {{ s['position'] }} 句「{{ s['text'] }}」{% if not loop.last %}；{% endif %}{% else %}（无）{% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+      <p class="review-hint">请在本卡片上方调整勾选的原文与旧词/新词，重新点击“生成替换预览”，按最新讲义挑选后再保存。</p>
+    </div>
+    {% endif %}
+  </section>
 
   <aside>
     <div class="card">
@@ -206,5 +381,18 @@
     <p>固定分页点把讲义切为若干独立页；每一页内部再各自细分为最多行。新增对照关系若会横跨固定分页点，改动会被拒绝并提示两端的句子，对照表与分页保持原状。</p>
   </details>
 </main>
+<script>
+// Progressive enhancement: select / clear all selectable preview targets.
+// The forms work fully without JavaScript.
+document.addEventListener('click', function (event) {
+  var on = event.target.closest('[data-toggle-all]');
+  var off = event.target.closest('[data-toggle-none]');
+  if (on || off) {
+    document.querySelectorAll('.pv-target-check').forEach(function (box) {
+      box.checked = !!on;
+    });
+  }
+});
+</script>
 </body>
 </html>
